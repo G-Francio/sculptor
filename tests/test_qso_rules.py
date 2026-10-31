@@ -619,6 +619,27 @@ def test_narrow_hbeta_without_oiii_on_the_group():
     assert {name.split("_")[0] for name in _narrow_members(comps)} == {"Hbeta", "OIII"}
 
 
+def test_optional_member_removed_alone():
+    """A group in the model with an [OIII] the spectrum lacks: backward
+    steps remove the [OIII] alone (against the group's threshold) and keep
+    the narrow Hbeta on the group's parameters."""
+    model, lines, z = _weak_narrow_model(2.0, narrow_oiii=0.0)
+    whole = qr.narrow_line_group(lines, z, optional_members=())
+    start = AutoFit(model, [*lines, whole]).run().model
+    narrow = _narrow_members({c.name: c for c in start.components})
+    oiii = [name for name in narrow if name.startswith("OIII")]
+    assert len(oiii) == 1
+    group = qr.narrow_line_group(lines, z)
+    assert group.removable_alone(start) == oiii
+    assert whole.removable_alone(start) == []
+    fit = AutoFit(start, [*lines, group])
+    assert oiii in fit._removal_units(start)
+    result, score = fit._fit(start)
+    kept, *_ = fit._backward(start, result, score, [], set(), threshold=10.0)
+    comps = {c.name: c for c in kept.components}
+    assert [name.split("_")[0] for name in _narrow_members(comps)] == ["Hbeta"]
+
+
 def test_group_rejected_when_not_narrow():
     """A group whose width ends at the narrow limit is rejected: here the
     only narrow-ish emission is 1500 km/s wide."""

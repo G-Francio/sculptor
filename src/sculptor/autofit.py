@@ -979,15 +979,18 @@ class LineGroupRule(Rule):
     With `optional_members`, the group is also proposed without those
     members (e.g. a narrow Hbeta on the group's parameters without an
     [OIII] the spectrum lacks, whose flux would fit to 0 and cost a
-    parameter); the search keeps the better of the two. It is proposed
-    while no component uses its shared parameters (`<name>_<arg>`) and
-    every member rule has room. The shared parameters are guarded
-    (`guarded`): the group is rejected if one ends at a prior bound (a
-    width at a bound of `fwhm_range` is not narrow, a redshift at
-    +-`velocity_range` not systemic), and removed if one drifts there
-    later. The components are named and owned by the member rules, so
-    backward steps may remove them one at a time. Give a `Tie` of the same
-    lines the same name (e.g. "narrow"): it then counts the group as tied.
+    parameter); the search keeps the better of the two, and backward
+    steps may later remove the optional members' components alone, against
+    the group's threshold (`removable_alone`). It is proposed while no
+    component uses its shared parameters (`<name>_<arg>`) and every member
+    rule has room. The shared parameters are guarded (`guarded`): the
+    group is rejected if one ends at a prior bound (a width at a bound of
+    `fwhm_range` is not narrow, a redshift at +-`velocity_range` not
+    systemic), and removed if one drifts there later. The components are
+    named and owned by the member rules; backward steps remove them
+    together (with any `CompanionLineRule` lines), except those of the
+    optional members. Give a `Tie` of the same lines the same name (e.g.
+    "narrow"): it then counts the group as tied.
 
     :param name: Name of the group and prefix of the shared parameters
     :type name: str
@@ -1013,7 +1016,8 @@ class LineGroupRule(Rule):
     :type after_members: bool or list(str)
     :param optional_members: Prefixes of members the group is also
         proposed without (one candidate with all the members, one without
-        these, if any member remains)
+        these, if any member remains), and whose components backward steps
+        may remove alone
     :type optional_members: list(str)
     """
 
@@ -1080,6 +1084,28 @@ class LineGroupRule(Rule):
             if set(c.param_mapping.values()) & set(shared)
         ]
         return [(shared, comps)] if comps else []
+
+    def removable_alone(self, model):
+        """The optional members' components on the shared parameters (see
+        `Rule.removable_alone`): e.g. an [OIII] that fits to 0 once the
+        group is in, leaving the narrow Hbeta.
+
+        :param model: The model
+        :type model: sculptor.model.FitModel
+        :rtype: list(str)
+        """
+        shared = {self.shared_name(arg) for arg in self.args}
+        names = []
+        for member in self.members:
+            if member.prefix not in self.optional_members:
+                continue
+            owned = set(member.owned(model))
+            names += [
+                c.name
+                for c in model.components
+                if c.name in owned and set(c.param_mapping.values()) & shared
+            ]
+        return names
 
     def null_removals(self, model):
         """The group's components and the members' components narrower
@@ -1182,7 +1208,7 @@ class LineGroupRule(Rule):
         keys = [comp.param_mapping["flux"] for comp in comps]
         signs = [1.0] * len(members)
         valid = []
-        for variant in self._variants(model, result, pars):
+        for variant in self._variants(model, result, pars, members):
             trial = copy.deepcopy(pars)
             for key, value in variant.items():
                 trial[key].value = value
@@ -1218,12 +1244,12 @@ class LineGroupRule(Rule):
             reject_at_bound=[self.shared_name(arg) for arg in self.args],
         )
 
-    def _peak_redshift(self, model, result, fwhm):
+    def _peak_redshift(self, model, result, fwhm, members):
         """Redshift of the most significant residual peak of width `fwhm`
-        near the members' lines, or None."""
+        near the lines of `members`, or None."""
         x = model.spec.dispersion
         best = (0.0, None)
-        for member in self.members:
+        for member in members:
             line = member.lines[0]
             obs = line * (1 + self.redshift)
             near = np.abs(x - obs) <= self.velocity_range / scut.c_km_s * obs
@@ -1237,10 +1263,10 @@ class LineGroupRule(Rule):
                 best = (signif[idx], x[idx] / line - 1)
         return best[1]
 
-    def _variants(self, model, result, pars):
+    def _variants(self, model, result, pars, members):
         """Starting values: each width of `start_fwhm` at `redshift`, then
-        the strongest residual peak's redshift (if offset by more than a
-        quarter of the width)."""
+        the redshift of the strongest residual peak near the lines of
+        `members` (if offset by more than a quarter of the width)."""
         z_key = self.shared_name("redsh") if "redsh" in self.args else None
         w_key = self.shared_name("fwhm_km_s") if "fwhm_km_s" in self.args else None
         widths = self.start_fwhm if w_key is not None else [self.start_fwhm[0]]
@@ -1252,7 +1278,7 @@ class LineGroupRule(Rule):
             variants.append(variant)
         if z_key is not None:
             width = self.start_fwhm[0]
-            z_peak = self._peak_redshift(model, result, width)
+            z_peak = self._peak_redshift(model, result, width, members)
             dz = width / 4 / scut.c_km_s * (1 + self.redshift)
             prior = pars[z_key].prior
             if (
