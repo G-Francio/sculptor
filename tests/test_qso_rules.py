@@ -859,6 +859,9 @@ def test_ciii_complex_rule():
     assert "CIIIc_fwhm_km_s_alIII" not in cand.parameters
     assert len(cand.starts) == 2
     assert all("CIIIc_flux_alIII" in start for start in cand.starts)
+    assert cand.reject_at_bound == ["CIIIc_redsh", ("CIIIc_fwhm_km_s", "upper")]
+    with pytest.raises(ValueError, match="sides"):
+        ComponentRule("bad", lambda m: None, guard=[("CIIIc_redsh", "middle")])
 
     result = AutoFit(model, [rule]).run()
     par = result.model.parameters
@@ -871,6 +874,24 @@ def test_ciii_complex_rule():
     free = qr.ciii_complex_rule(Z, shared_width=False)
     (cand,) = free.propose(model, model.run_quick_fit())
     assert "CIIIc_fwhm_km_s_alIII" in cand.parameters
+
+
+def test_ciii_complex_removed_at_its_largest_width():
+    """The complex is guarded as the broad lines: one whose width drifts
+    to its upper bound (here lowered below the data's 3000 km/s) is
+    removed, then added again with the full range."""
+    model = _model(_ciii_complex)
+    rule = qr.ciii_complex_rule(Z)
+    (cand,) = rule.propose(model, model.run_quick_fit())
+    start = AutoFit._with(model, cand)
+    key = "CIIIc_fwhm_km_s"
+    start.parameters[key].prior = scpri.UniformPrior(key, 1000.0, 2000.0)
+    start.parameters[key].value = 1500.0
+    result = AutoFit(start, [rule]).run()
+    removal = result.history[1]
+    assert removal.action == "remove"
+    assert f"{key} at a prior bound" in removal.description
+    assert result.model.parameters[key].value == pytest.approx(3000.0, rel=0.1)
 
 
 def test_ciii_second_component_rule():
@@ -896,6 +917,13 @@ def test_ciii_second_component_rule():
     result = AutoFit(model, rules, threshold=10.0).run()
     names = [c.name for c in result.model.components]
     assert names == ["PL", "CIIIc", "CIIIc_b"]
+    # The complex goes with its second component, which may go alone
+    guard = ["CIIIc_b_fwhm_km_s", "CIIIc_fwhm_km_s"]
+    assert second.guarded(result.model) == [(guard, ["CIIIc_b"])]
+    units = AutoFit(model, rules)._removal_units(result.model)
+    assert ["CIIIc", "CIIIc_b"] in units
+    assert ["CIIIc_b"] in units
+    assert ["CIIIc"] not in units
     comp = result.model.components[2]
     assert comp.param_mapping["redsh"] == "CIIIc_redsh"
     assert "CIIIc_b_redsh" not in result.model.parameters

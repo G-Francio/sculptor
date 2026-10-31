@@ -814,6 +814,13 @@ class ComponentRule(Rule):
         `Candidate.reject_at_bound`): the candidate is rejected if one ends
         at a prior bound
     :type reject_at_bound: list(str)
+    :param guard: Parameter names, or (name, side) for one bound only (see
+        `Rule.guarded`), that must not end at a prior bound: the candidate
+        is rejected if one does, and once added, the rule's components (with
+        those using their parameters, see `null_removals`) are removed if
+        one drifts there later and go together in backward steps. () for
+        none
+    :type guard: list(str or tuple(str, str))
     """
 
     def __init__(
@@ -825,6 +832,7 @@ class ComponentRule(Rule):
         prior_factor=100.0,
         starts=(),
         reject_at_bound=(),
+        guard=(),
     ):
         self.name = name
         self.factory = factory
@@ -839,6 +847,15 @@ class ComponentRule(Rule):
         self.prior_factor = prior_factor
         self.starts = [dict(start) for start in starts]
         self.reject_at_bound = list(reject_at_bound)
+        self.guard = list(guard)
+        sides = {side for _, side in _guard_entries(self.guard)} - {
+            None,
+            *BOUND_SIDES,
+        }
+        if sides:
+            raise ValueError(
+                f"`guard` sides must be in {BOUND_SIDES}, not {sorted(sides)}"
+            )
         self._produced = set()
 
     def owned(self, model):
@@ -849,6 +866,25 @@ class ComponentRule(Rule):
         :rtype: list(str)
         """
         return [c.name for c in model.components if c.name in self._produced]
+
+    def guarded(self, model):
+        """The `guard` parameters in `model` that vary, with the rule's
+        components and those using their parameters (`null_removals`).
+
+        :param model: The model
+        :type model: sculptor.model.FitModel
+        :rtype: list(tuple(list, list(str)))
+        """
+        if not self.guard or not self.owned(model):
+            return []
+        params = [
+            entry
+            for entry, (name, _) in zip(
+                self.guard, _guard_entries(self.guard), strict=True
+            )
+            if name in model.parameters and model.parameters[name].vary
+        ]
+        return [(params, self.null_removals(model))] if params else []
 
     def null_removals(self, model):
         """The rule's components in `model` (its hypothesis: while they are
@@ -906,7 +942,7 @@ class ComponentRule(Rule):
                 components=list(comps),
                 parameters=dict(params),
                 starts=self._starts(model, result, comps, params),
-                reject_at_bound=list(self.reject_at_bound),
+                reject_at_bound=[*self.reject_at_bound, *self.guard],
             )
         ]
 

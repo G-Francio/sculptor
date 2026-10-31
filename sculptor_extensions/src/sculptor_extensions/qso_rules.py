@@ -354,12 +354,15 @@ def ciii_complex_rule(
     velocity_range=5000.0,
     start_fwhm=(1500.0, 6000.0),
     shared_width=True,
+    guard=("redsh", ("fwhm_km_s", "upper")),
 ):
     """Rule that adds the CIII] complex (`qso.CIII_complex_model_func`):
     CIII], SiIII] and AlIII at one redshift, each with its own flux, with
     one FWHM (`shared_width`) or one each, velocity shifts fixed at 0;
     fluxes estimated jointly from the residuals. A shared width keeps
-    SiIII] and AlIII from taking over a broad, blended CIII].
+    SiIII] and AlIII from taking over a broad, blended CIII]. Guarded as
+    the broad lines of `line_rules` (`guard_broad`): the complex must not
+    end at a bound of its velocity offset or at its largest width.
 
     :param redshift: Systemic redshift
     :type redshift: float
@@ -376,6 +379,10 @@ def ciii_complex_rule(
     :param shared_width: One FWHM (`<prefix>_fwhm_km_s`) for the three
         lines
     :type shared_width: bool
+    :param guard: Arguments (or (argument, side), see
+        `sculptor.autofit.ComponentRule(guard=...)`) of the complex that
+        must not end at a prior bound; () for none
+    :type guard: tuple(str or tuple(str, str))
     :return: The rule
     :rtype: sculptor.autofit.ComponentRule
     """
@@ -412,6 +419,12 @@ def ciii_complex_rule(
         factory,
         linear_param=["flux", "flux_siIII", "flux_alIII"],
         starts=[{f"{prefix}_{arg}": w for arg in widths} for w in start_fwhm],
+        guard=[
+            f"{prefix}_{entry}"
+            if isinstance(entry, str)
+            else (f"{prefix}_{entry[0]}", entry[1])
+            for entry in guard
+        ],
     )
 
 
@@ -428,7 +441,8 @@ def ciii_second_component_rule(
     hypothesis that the calibration gives its own threshold. Proposed only
     while the complex is in the model; the candidate is rejected if its
     width or the complex's ends at a bound of `fwhm_range` (at the lower one
-    it is not broad; the two Gaussians may swap roles).
+    it is not broad; the two Gaussians may swap roles), and removed if one
+    drifts there later (`ComponentRule(guard=...)`).
 
     :param complex_prefix: Name of the complex component
     :type complex_prefix: str
@@ -466,7 +480,7 @@ def ciii_second_component_rule(
         factory,
         linear_param="flux",
         starts=[{width: w} for w in start_fwhm[1:]],
-        reject_at_bound=[width, f"{complex_prefix}_fwhm_km_s"],
+        guard=[width, f"{complex_prefix}_fwhm_km_s"],
     )
 
 
