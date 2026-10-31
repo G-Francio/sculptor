@@ -242,7 +242,11 @@ def narrow_line_group(
     together. See `sculptor.autofit.LineGroupRule`. By default it waits
     for the members with broad components (e.g. Hbeta), not for those that
     are narrow only (`NARROW_LINES`, [OIII]): a weak [OIII] may never be
-    added alone, and the narrow Hbeta would then never be tested.
+    added alone, and the narrow Hbeta would then never be tested. It is
+    also proposed without those (narrow Hbeta alone on the group's
+    parameters): an [OIII] the spectrum lacks would fit to 0 and cost a
+    parameter (round 32, J1504: about 8 in BIC, and the ~880 km/s Hbeta
+    then came in as a broad line at its 1200 km/s floor).
 
     :param rules: The line rules (from `line_rules`)
     :type rules: list
@@ -258,7 +262,7 @@ def narrow_line_group(
     :type min_fwhm: float
     :param kwargs: Passed on to `LineGroupRule` (default `velocity_range`:
         `NARROW_VELOCITY_RANGE`; `after_members`: the members not in
-        `NARROW_LINES`)
+        `NARROW_LINES`; `optional_members`: those in `NARROW_LINES`)
     :return: The rule, or None with fewer than two of the lines
     :rtype: sculptor.autofit.LineGroupRule
     """
@@ -273,6 +277,9 @@ def narrow_line_group(
     kwargs.setdefault("velocity_range", NARROW_VELOCITY_RANGE)
     kwargs.setdefault(
         "after_members", [m.prefix for m in members if m.prefix not in NARROW_LINES]
+    )
+    kwargs.setdefault(
+        "optional_members", [m.prefix for m in members if m.prefix in NARROW_LINES]
     )
     return LineGroupRule(
         "narrow",

@@ -476,10 +476,11 @@ def test_narrow_fwhm_limit_is_a_module_setting(monkeypatch):
 # -- narrow-line group and companions ------------------------------------------
 
 
-def _weak_narrow_model(narrow_flux, dv=0.0):
+def _weak_narrow_model(narrow_flux, dv=0.0, narrow_oiii=None):
     """Broad Hbeta and a blueshifted [OIII] outflow (1500 km/s at -800
     km/s), with weak narrow Hbeta and [OIII] cores (400 km/s, offset by
-    `dv` km/s from the systemic redshift) at z = 0.2."""
+    `dv` km/s from the systemic redshift; the [OIII] core's flux
+    `narrow_oiii`, default `narrow_flux`) at z = 0.2."""
     z = 0.2
     x = np.geomspace(4700 * (1 + z), 5100 * (1 + z), 900)
     model = _model(x=x)
@@ -492,7 +493,9 @@ def _weak_narrow_model(narrow_flux, dv=0.0):
         + ana.line_model_gaussian(x, z, 40.0, 4862.68, 4000.0)
         + doublet(x, z_out, 8.0, 1500.0, 2.98)
         + ana.line_model_gaussian(x, z_nl, narrow_flux, 4862.68, 400.0)
-        + doublet(x, z_nl, narrow_flux, 400.0, 2.98)
+        + doublet(
+            x, z_nl, narrow_flux if narrow_oiii is None else narrow_oiii, 400.0, 2.98
+        )
     )
     lines = qr.line_rules(z, ["Hbeta", "OIII"])
     return model, lines, z
@@ -559,6 +562,9 @@ def test_narrow_line_group_needs_two_lines():
     assert qr.narrow_line_group(lines, Z) is None
     with pytest.raises(ValueError, match="one line"):
         LineGroupRule("g", [GaussianLineRule("a", Z), lines[1]], Z)
+    hbeta, oiii = qr.line_rules(Z, ["Hbeta", "OIII"])
+    with pytest.raises(ValueError, match="optional_members"):
+        LineGroupRule("g", [hbeta, oiii], Z, optional_members=["CIV"])
 
 
 def test_narrow_line_group_waits_for_the_members_and_proposes_once():
@@ -566,14 +572,16 @@ def test_narrow_line_group_waits_for_the_members_and_proposes_once():
     group = qr.narrow_line_group(lines, z)
     assert group.propose(model, model.run_quick_fit()) == []  # no members yet
     early = qr.narrow_line_group(lines, z, after_members=False)
-    assert len(early.propose(model, model.run_quick_fit())) == 1
+    assert len(early.propose(model, model.run_quick_fit())) == 2
 
     fitted = AutoFit(model, lines).run()  # broad Hbeta and [OIII], no group
-    (cand,) = group.propose(fitted.model, fitted.result)
-    assert cand.reject_at_bound == ["narrow_redsh", "narrow_fwhm_km_s"]
-    fluxes = [p for p in cand.parameters if p.endswith("_flux")]
-    assert len(fluxes) == 2
-    assert all(cand.parameters[f].value > 0 for f in fluxes)
+    full, without = group.propose(fitted.model, fitted.result)
+    for cand, n_lines in ((full, 2), (without, 1)):
+        assert cand.reject_at_bound == ["narrow_redsh", "narrow_fwhm_km_s"]
+        fluxes = [p for p in cand.parameters if p.endswith("_flux")]
+        assert len(fluxes) == len(cand.components) == n_lines
+        assert all(cand.parameters[f].value > 0 for f in fluxes)
+    assert without.components[0].name.startswith("Hbeta")
     grouped = AutoFit(model, [*lines, group]).run()
     assert group.propose(grouped.model, grouped.result) == []
 
@@ -587,9 +595,28 @@ def test_narrow_line_group_waits_for_hbeta_not_oiii():
     hbeta = next(r for r in lines if r.prefix == "Hbeta")
     only_hbeta = AutoFit(model, [hbeta]).run()  # broad Hbeta, no [OIII]
     assert not any(c.name.startswith("OIII") for c in only_hbeta.model.components)
-    assert len(group.propose(only_hbeta.model, only_hbeta.result)) == 1
+    assert len(group.propose(only_hbeta.model, only_hbeta.result)) == 2
     both = qr.narrow_line_group(lines, z, after_members=True)
     assert both.propose(only_hbeta.model, only_hbeta.result) == []
+
+
+def test_narrow_hbeta_without_oiii_on_the_group():
+    """A narrow Hbeta core without an [OIII] one: the group comes in as the
+    narrow Hbeta alone (an [OIII] at flux 0 would cost a parameter), and
+    without `optional_members` as both lines."""
+    model, lines, z = _weak_narrow_model(2.0, narrow_oiii=0.0)
+    group = qr.narrow_line_group(lines, z)
+    assert group.optional_members == ["OIII"]
+    result = AutoFit(model, [*lines, group]).run()
+    comps = {c.name: c for c in result.model.components}
+    assert [name.split("_")[0] for name in _narrow_members(comps)] == ["Hbeta"]
+    assert result.model.parameters["narrow_fwhm_km_s"].value == pytest.approx(
+        400, rel=0.3
+    )
+    whole = qr.narrow_line_group(lines, z, optional_members=())
+    found = AutoFit(model, [*lines, whole]).run()
+    comps = {c.name: c for c in found.model.components}
+    assert {name.split("_")[0] for name in _narrow_members(comps)} == {"Hbeta", "OIII"}
 
 
 def test_group_rejected_when_not_narrow():

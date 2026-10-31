@@ -975,7 +975,11 @@ class LineGroupRule(Rule):
     line the fit does not cover are left out (at least two must remain). A
     list of member
     prefixes waits for those members only (e.g. the broad Hbeta, not an
-    [OIII] that is narrow only and may be too weak to be added alone). It is proposed
+    [OIII] that is narrow only and may be too weak to be added alone).
+    With `optional_members`, the group is also proposed without those
+    members (e.g. a narrow Hbeta on the group's parameters without an
+    [OIII] the spectrum lacks, whose flux would fit to 0 and cost a
+    parameter); the search keeps the better of the two. It is proposed
     while no component uses its shared parameters (`<name>_<arg>`) and
     every member rule has room. The shared parameters are guarded
     (`guarded`): the group is rejected if one ends at a prior bound (a
@@ -1007,6 +1011,10 @@ class LineGroupRule(Rule):
         has a component (True), the members with these prefixes (a list),
         or at once (False)
     :type after_members: bool or list(str)
+    :param optional_members: Prefixes of members the group is also
+        proposed without (one candidate with all the members, one without
+        these, if any member remains)
+    :type optional_members: list(str)
     """
 
     def __init__(
@@ -1020,6 +1028,7 @@ class LineGroupRule(Rule):
         args=("redsh", "fwhm_km_s"),
         prior_factor=100.0,
         after_members=True,
+        optional_members=(),
     ):
         for member in members:
             if member.lines is None or len(member.lines) != 1:
@@ -1039,6 +1048,12 @@ class LineGroupRule(Rule):
         self.args = list(args)
         self.prior_factor = prior_factor
         self.after_members = after_members
+        self.optional_members = list(optional_members)
+        unknown = set(self.optional_members) - {m.prefix for m in self.members}
+        if unknown:
+            raise ValueError(
+                f"`optional_members` not among the members: {sorted(unknown)}"
+            )
 
     def owned(self, model):
         """The member rules own the components.
@@ -1091,13 +1106,14 @@ class LineGroupRule(Rule):
         return names
 
     def propose(self, model, result):
-        """The group as one candidate (see the class).
+        """The group as one candidate, and without the `optional_members`
+        as another (see the class).
 
         :param model: The current model
         :type model: sculptor.model.FitModel
         :param result: Its quick fit
         :type result: sculptor.quick_fit.QuickFitResult
-        :return: Zero or one candidate
+        :return: Zero to two candidates
         :rtype: list(Candidate)
         """
         if any(self.shared_name(arg) in model.parameters for arg in self.args):
@@ -1119,7 +1135,19 @@ class LineGroupRule(Rule):
             ]
         if not all(waits):
             return []
+        required = [m for m in members if m.prefix not in self.optional_members]
+        sets = [members]
+        if required and len(required) < len(members):
+            sets.append(required)
+        return [
+            cand
+            for chosen in sets
+            for cand in [self._candidate(model, result, chosen)]
+            if cand is not None
+        ]
 
+    def _candidate(self, model, result, members):
+        """The candidate of `members` on the shared parameters, or None."""
         dz = self.velocity_range / scut.c_km_s * (1 + self.redshift)
         start = {
             "redsh": (self.redshift, (self.redshift - dz, self.redshift + dz)),
@@ -1163,7 +1191,7 @@ class LineGroupRule(Rule):
             if scaled is not None:
                 valid.append((variant, scaled[0]))
         if not valid:
-            return []
+            return None
         top = max(abs(v) for _, values in valid for v in values)
         for key, sign in zip(keys, signs, strict=True):
             bounds = sorted([0.0, sign * self.prior_factor * top])
@@ -1179,18 +1207,16 @@ class LineGroupRule(Rule):
             pars[key].value = value
 
         names = ", ".join(comp.name for comp in comps)
-        return [
-            Candidate(
-                description=f"add {self.name} group {names} at z "
-                f"{pars[self.shared_name('redsh')].value:.4f}"
-                if "redsh" in self.args
-                else f"add {self.name} group {names}",
-                components=comps,
-                parameters=pars,
-                starts=starts[1:],
-                reject_at_bound=[self.shared_name(arg) for arg in self.args],
-            )
-        ]
+        return Candidate(
+            description=f"add {self.name} group {names} at z "
+            f"{pars[self.shared_name('redsh')].value:.4f}"
+            if "redsh" in self.args
+            else f"add {self.name} group {names}",
+            components=comps,
+            parameters=pars,
+            starts=starts[1:],
+            reject_at_bound=[self.shared_name(arg) for arg in self.args],
+        )
 
     def _peak_redshift(self, model, result, fwhm):
         """Redshift of the most significant residual peak of width `fwhm`
