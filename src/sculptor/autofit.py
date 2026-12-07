@@ -14,7 +14,7 @@ a base model (e.g. a power-law continuum), each iteration
    it no longer earns `threshold`,
 
 and stops when no candidate improves the model. Every accepted change (an
-addition, or at convergence a removal at a bound or a tie, see below) is
+addition, or at convergence a removal at a bound, see below) is
 followed by the backward steps and, with `clip`, the clipping;
 `run(max_iterations=...)` caps the number of changes, removals included.
 
@@ -31,14 +31,6 @@ starting at the systemic redshift. Once the group is in the model,
 `CompanionLineRule` proposes further lines on its kinematics one at a
 time (e.g. a narrow Hgamma), each with its flux as the only new
 parameter.
-
-Ties (`Tie`, passed among the rules) are hypotheses that components share
-parameters, e.g. the narrow cores of Hbeta and [OIII] their redshift and
-width. When the search converges, each applicable tie is tested like a
-removal: it is kept unless the untied model earns the tie's threshold
-(its own calibrated one with `per_rule`, see `calibrate_threshold`, else
-`threshold`), and the search resumes from the tied model. `AutoFitResult.ties` reports each
-outcome, e.g. a tie the data reject.
 
 A rule may also name parameters that must not end at a prior bound
 (`Rule.guarded`, e.g. the shared redshift and width of a `LineGroupRule`,
@@ -58,21 +50,21 @@ achieves (95% and 99% by default); the search is then rerun for each
 quantile. One value, `min_threshold` (default `MIN_THRESHOLD` = 10), is
 the preliminary search's threshold and the floor of every calibrated
 threshold (global and per rule). A change earns a threshold when it
-improves the criterion by at least that much (additions, backward steps
-and ties alike). With `recalibrate` the calibration is repeated with the model the
-first quantile selects as the null (the noise still from the preliminary
-model's residuals), and the searches rerun, until that model no longer
-changes; if the models cycle instead (A selects B, B selects A), the
-calibration of the cycle with the highest threshold is kept. `AutoFitResult` holds the model of the first quantile, the others
-in `by_quantile`, and the calibrations.
+improves the criterion by at least that much (additions and backward
+steps alike). With `recalibrate` the calibration is repeated with the
+model the first quantile selects as the null (the noise still from the
+preliminary model's residuals), and the searches rerun, until that model
+no longer changes; if the models cycle instead (A selects B, B selects
+A), the calibration of the cycle with the highest threshold is kept.
+`AutoFitResult` holds the model of the first quantile, the others in
+`by_quantile`, and the calibrations.
 
 With `clip`, the fit mask is sigma-clipped (`FitModel.sigma_clip`) after
 every accepted change once `clip_after` components were added, and the
 current model is refitted and re-scored on the new mask; once more at the
 end of the search, so that the mask matches the final model (after late
-removals and ties). Candidates are
-always compared on the same pixels: criteria from different masks are not
-comparable. Run an MCMC on the result
+removals). Candidates are always compared on the same pixels: criteria
+from different masks are not comparable. Run an MCMC on the result
 (`model.fit("quick+mcmc", ...)`) for the posterior.
 
 Example::
@@ -1019,8 +1011,7 @@ class LineGroupRule(Rule):
     systemic), and removed if one drifts there later. The components are
     named and owned by the member rules; backward steps remove them
     together (with any `CompanionLineRule` lines), except those of the
-    optional members. Give a `Tie` of the same lines the same name (e.g.
-    "narrow"): it then counts the group as tied.
+    optional members.
 
     :param name: Name of the group and prefix of the shared parameters
     :type name: str
@@ -1436,234 +1427,6 @@ class CompanionLineRule(Rule):
         ]
 
 
-@dataclass
-class TieTest:
-    """Outcome of the last test of a `Tie`.
-
-    :param status: "tied" (accepted now or earlier), "rejected" (the untied
-        model earns the threshold) or "not applicable" (see `reason`)
-    :type status: str
-    :param components: Names of the components it applies to
-    :type components: list(str)
-    :param delta: Criterion of the tied minus the untied model (NaN if not
-        tested)
-    :type delta: float
-    :param reason: Why it was not applicable
-    :type reason: str
-    """
-
-    status: str
-    components: list = field(default_factory=list)
-    delta: float = np.nan
-    reason: str = ""
-
-    def __str__(self):
-        if self.status == "not applicable":
-            return f"not applicable: {self.reason}"
-        text = f"{self.status} ({', '.join(self.components)}"
-        if np.isfinite(self.delta):
-            text += f", tied - untied {self.delta:+.2f}"
-        return text + ")"
-
-
-def _shared_range(model, names, arg):
-    """Intersection (low, upp) of the uniform priors of `arg` of the
-    components `names`; False if they do not overlap, None if not all the
-    priors are uniform."""
-    comps = [c for c in model.components if c.name in names]
-    priors = [model.parameters[c.param_mapping[arg]].prior for c in comps]
-    if not all(isinstance(p, UniformPrior) for p in priors):
-        return None
-    low, upp = max(p.low for p in priors), min(p.upp for p in priors)
-    return (low, upp) if low < upp else False
-
-
-class Tie(Rule):
-    """Hypothesis that components of several rules share parameters, e.g.
-    the narrow cores of Hbeta and [OIII] share redshift and width.
-
-    It applies to the narrowest component of each rule `<prefix>_<n>` in
-    `prefixes` whose `width_arg` is below `max_width`, if at least
-    `min_components` rules have one. `AutoFit` tests it when its search
-    converges, like a removal: the tied model is kept unless the untied one
-    earns the tie's threshold (see the module docstring). The shared parameters
-    are `<name>_<arg>`, with the intersection of the components' uniform
-    priors, fitted from each component's values (multi-start). A tie is
-    not undone later.
-
-    Pass ties among the rules of `AutoFit`; they propose no components.
-
-    :param name: Name of the tie and prefix of the shared parameters
-    :type name: str
-    :param prefixes: Prefixes of the rules whose components are tied (e.g.
-        `GaussianLineRule` prefixes)
-    :type prefixes: list(str)
-    :param args: Arguments to share
-    :type args: list(str)
-    :param max_width: Limit of `width_arg` of a tied component (e.g. the
-        narrow-line FWHM limit; a component at it is not tied: a broad-only
-        rule's range may start there), or None for any
-    :type max_width: float
-    :param width_arg: Argument that measures the width
-    :type width_arg: str
-    :param min_components: Smallest number of components to tie
-    :type min_components: int
-    """
-
-    def __init__(
-        self,
-        name,
-        prefixes,
-        args=("redsh", "fwhm_km_s"),
-        max_width=None,
-        width_arg="fwhm_km_s",
-        min_components=2,
-    ):
-        self.name = name
-        self.prefixes = list(prefixes)
-        self.args = list(args)
-        self.max_width = max_width
-        self.width_arg = width_arg
-        self.min_components = min_components
-
-    def propose(self, model, result):
-        """Ties propose no components.
-
-        :rtype: list
-        """
-        return []
-
-    def owned(self, model):
-        """Ties own no components.
-
-        :rtype: list
-        """
-        return []
-
-    def shared_name(self, arg):
-        """Name of the shared parameter of `arg`."""
-        return f"{self.name}_{arg}"
-
-    def select(self, model):
-        """The components to tie, one per prefix.
-
-        :param model: The model (with its best-fit values)
-        :type model: sculptor.model.FitModel
-        :return: component names, or None and the reason
-        :rtype: (list(str) or None, str)
-        """
-        chosen, missing = [], []
-        for prefix in self.prefixes:
-            head = prefix + "_"
-            widths = {}
-            for comp in model.components:
-                if not (
-                    comp.name.startswith(head) and comp.name[len(head) :].isdigit()
-                ):
-                    continue
-                key = comp.param_mapping.get(self.width_arg)
-                if key is None:
-                    continue
-                width = model.parameters[key].value
-                if self.max_width is None or width < self.max_width:
-                    widths[comp.name] = width
-            # A component already sharing the tie's parameters (e.g. added
-            # by a `LineGroupRule` of the same name) comes first
-            sharing = [
-                c.name
-                for c in model.components
-                if c.name in widths
-                and c.param_mapping.get(self.width_arg)
-                == self.shared_name(self.width_arg)
-            ]
-            if sharing:
-                chosen.append(sharing[0])
-            elif widths:
-                chosen.append(min(widths, key=widths.get))
-            else:
-                missing.append(prefix)
-        if len(chosen) < self.min_components:
-            limit = "" if self.max_width is None else f" < {self.max_width:g}"
-            return None, (
-                f"no component with {self.width_arg}{limit} for {', '.join(missing)}"
-            )
-        for name in chosen:
-            comp = next(c for c in model.components if c.name == name)
-            for arg in self.args:
-                key = comp.param_mapping.get(arg)
-                if key is None or not model.parameters[key].vary:
-                    return None, f"{name} has no variable {arg}"
-        for arg in self.args:
-            if _shared_range(model, chosen, arg) is False:
-                return None, f"the {arg} priors of {', '.join(chosen)} do not overlap"
-        return chosen, ""
-
-    def is_tied(self, model, names):
-        """Whether the components already share all the parameters."""
-        comps = [c for c in model.components if c.name in names]
-        return all(len({c.param_mapping[arg] for c in comps}) == 1 for arg in self.args)
-
-    def apply(self, model, names):
-        """Copy of `model` with the components `names` tied.
-
-        :return: the tied model and alternative starts (the values of each
-            further component)
-        :rtype: (sculptor.model.FitModel, list(dict))
-        """
-        new = copy.deepcopy(model)
-        comps = [c for c in new.components if c.name in names]
-        starts = [{} for _ in comps[1:]]
-        for arg in self.args:
-            keys = [c.param_mapping[arg] for c in comps]
-            shared = self.shared_name(arg)
-            param = copy.deepcopy(new.parameters[keys[0]])
-            param.name = shared
-            shared_range = _shared_range(new, names, arg)
-            if shared_range is False:
-                raise ValueError(f"Tie {self.name}: the {arg} priors do not overlap")
-            if shared_range is not None:
-                param.prior = UniformPrior(shared, *shared_range)
-            elif param.prior is not None:
-                param.prior.name = shared
-            values = [new.parameters[k].value for k in keys]
-            if isinstance(param.prior, UniformPrior):
-                values = [
-                    float(np.clip(v, param.prior.low, param.prior.upp)) for v in values
-                ]
-            param.value = values[0]
-            for start, value in zip(starts, values[1:], strict=True):
-                start[shared] = value
-            for comp in comps:
-                comp.param_mapping[arg] = shared
-            new.parameters[shared] = param
-        used = {key for c in new.components for key in c.get_arg_keys()}
-        new.parameters = {k: p for k, p in new.parameters.items() if k in used}
-        return new, starts
-
-    def untie(self, model, names):
-        """Copy of `model` with the components `names` untied: each gets its
-        own copy (`<component>_<arg>`, same value and prior) of the shared
-        parameters.
-
-        :rtype: sculptor.model.FitModel
-        """
-        new = copy.deepcopy(model)
-        for comp in new.components:
-            if comp.name not in names:
-                continue
-            for arg in self.args:
-                own = f"{comp.name}_{arg}"
-                param = copy.deepcopy(new.parameters[comp.param_mapping[arg]])
-                param.name = own
-                if param.prior is not None:
-                    param.prior.name = own
-                new.parameters[own] = param
-                comp.param_mapping[arg] = own
-        used = {key for c in new.components for key in c.get_arg_keys()}
-        new.parameters = {k: p for k, p in new.parameters.items() if k in used}
-        return new
-
-
 def _local_maxima(values, minimum):
     """Indices of local maxima of `values` above `minimum`."""
     inner = (values[1:-1] > values[:-2]) & (values[1:-1] >= values[2:])
@@ -1675,7 +1438,7 @@ def _local_maxima(values, minimum):
 class AutoFitStep:
     """One accepted change of the model.
 
-    :param action: "start", "add", "remove", "tie" or "clip" (the fit mask
+    :param action: "start", "add", "remove" or "clip" (the fit mask
         changed; later scores are on the new mask, `delta` is not an
         improvement)
     :type action: str
@@ -1731,11 +1494,9 @@ class AutoFitResult:
     :param absorbers: The absorber inventory, if `AutoFit(absorbers=...)`
         searched for them (`sculptor.absorbers.AbsorberInventory`)
     :type absorbers: sculptor.absorbers.AbsorberInventory
-    :param ties: Tie name -> outcome of its last test
     :param rule_thresholds: Rule key -> its own threshold in this search
         (per-rule calibration); the others used `threshold`
     :type rule_thresholds: dict
-    :type ties: dict(str, TieTest)
     :param converged: False if the search stopped at `max_iterations`
         (the model is the last state, not a converged one)
     :type converged: bool
@@ -1752,7 +1513,6 @@ class AutoFitResult:
     by_quantile: dict = field(default_factory=dict)
     preliminary: object = None
     calibrations: list = field(default_factory=list)
-    ties: dict = field(default_factory=dict)
     absorbers: object = None
     rule_thresholds: dict = field(default_factory=dict)
     converged: bool = True
@@ -1788,8 +1548,6 @@ class AutoFitResult:
                 f"  {step.action:6s} {self.criterion} = {step.score:.2f} "
                 f"(delta {step.delta:+.2f}): {step.description}"
             )
-        for name, test in self.ties.items():
-            lines.append(f"  tie {name}: {test}")
         if self.at_bound:
             lines.append(f"  at a prior bound: {', '.join(self.at_bound)}")
         if not self.converged:
@@ -2080,7 +1838,7 @@ class AutoFit:
         search per quantile.
 
         :param max_iterations: Maximum number of changes of the model per
-            search (additions, removals and ties; the search stops, not
+            search (additions and removals; the search stops, not
             converged, when a further one is due)
         :type max_iterations: int
         :return: The selected model, its quick fit and the history (and the
@@ -2248,20 +2006,19 @@ class AutoFit:
             )
         ]
         seen = {_signature(model)}
-        ties = {}
 
-        # Every accepted change (an addition, a removal at a bound or a tie)
+        # Every accepted change (an addition or a removal at a bound)
         # is followed by the backward steps and, once `clip_after`
         # components were added, by the clipping
         converged = False
         while True:
-            change = self._next_change(model, result, score, seen, threshold, ties)
+            change = self._next_change(model, result, score, seen, threshold)
             if change is None:
                 converged = True
                 break
             if _n_changes(history) >= max_iterations:
                 break
-            action, trial, trial_result, trial_score, description, tie_test = change
+            action, trial, trial_result, trial_score, description = change
             history.append(
                 AutoFitStep(
                     action,
@@ -2272,8 +2029,6 @@ class AutoFit:
                 )
             )
             logger.info(f"AutoFit: {description}: {trial_score - score:+.2f}")
-            if tie_test is not None:
-                ties[tie_test[0]] = tie_test[1]
             model, result, score = trial, trial_result, trial_score
             seen.add(_signature(model))
 
@@ -2305,28 +2060,23 @@ class AutoFit:
             history,
             self.n_fits - n_fits_before,
             threshold=threshold,
-            ties=ties,
             rule_thresholds=dict(self._rule_thresholds),
             converged=converged,
         )
 
-    def _next_change(self, model, result, score, seen, threshold, ties):
+    def _next_change(self, model, result, score, seen, threshold):
         """The next change of the search: the best addition; once none earns
         its threshold (convergence), the removal of components whose
-        guarded parameters drifted to a bound, else the first tie the data
-        accept.
+        guarded parameters drifted to a bound.
 
-        :return: (action, model, result, score, description, tie outcome
-            (name, TieTest) or None), or None if nothing changes
+        :return: (action, model, result, score, description), or None if
+            nothing changes
         """
         best = self._best_addition(model, result, score, seen, threshold)
         if best is not None:
             trial, trial_result, trial_score, cand = best
-            return "add", trial, trial_result, trial_score, cand.description, None
-        change = self._removal_at_bound(model, result)
-        if change is not None:
-            return change
-        return self._accepted_tie(model, score, threshold, ties)
+            return "add", trial, trial_result, trial_score, cand.description
+        return self._removal_at_bound(model, result)
 
     def _best_addition(self, model, result, score, seen, threshold):
         """The candidate that improves the criterion most, among those that
@@ -2373,46 +2123,7 @@ class AutoFit:
                 description = (
                     f"remove {', '.join(comps)} ({', '.join(bad)} at a prior bound)"
                 )
-                return "remove", trial, trial_result, trial_score, description, None
-        return None
-
-    def _accepted_tie(self, model, score, threshold, ties):
-        """Test the applicable ties (see `Tie`) until the data accept one.
-        The outcomes of the others are written into `ties`; the accepted
-        one's comes with the change.
-
-        :return: a change as from `_next_change`, or None
-        """
-        for key, tie in zip(self.rule_keys, self.rules, strict=True):
-            if not isinstance(tie, Tie):
-                continue
-            tie_threshold = self._rule_thresholds.get(key, threshold)
-            names, reason = tie.select(model)
-            if names is None:
-                ties[tie.name] = TieTest("not applicable", reason=reason)
-                continue
-            if tie.is_tied(model, names):
-                if ties.get(tie.name) is None or ties[tie.name].status != "tied":
-                    ties[tie.name] = TieTest("tied", names)
-                continue
-            tied, starts = tie.apply(model, names)
-            best = (None, None, np.inf)
-            for start in [{}, *(starts if self.multistart else [])]:
-                trial = copy.deepcopy(tied)
-                for key, value in start.items():
-                    trial.parameters[key].value = value
-                trial_result, trial_score = self._fit(trial)
-                if trial_result is not None and trial_score < best[2]:
-                    best = (trial, trial_result, trial_score)
-            trial, trial_result, trial_score = best
-            delta = trial_score - score
-            if trial_result is None or delta >= tie_threshold:
-                ties[tie.name] = TieTest("rejected", names, delta)
-                logger.info(f"AutoFit: tie {tie.name} rejected: {delta:+.2f}")
-                continue
-            description = f"tie {', '.join(names)} ({', '.join(tie.args)})"
-            outcome = (tie.name, TieTest("tied", names, delta))
-            return "tie", trial, trial_result, trial_score, description, outcome
+                return "remove", trial, trial_result, trial_score, description
         return None
 
     def _clip(self, model, result, score, history, final=False):
@@ -2535,9 +2246,9 @@ class AutoFit:
 
 
 def _n_changes(history):
-    """Number of changes of the model in `history` (additions, removals and
-    ties; not the start or the clipping)."""
-    return sum(step.action in ("add", "remove", "tie") for step in history)
+    """Number of changes of the model in `history` (additions and removals;
+    not the start or the clipping)."""
+    return sum(step.action in ("add", "remove") for step in history)
 
 
 def _signature(model):
@@ -2680,18 +2391,15 @@ class Calibration:
 
 
 def rule_keys(rules):
-    """A name per rule (its `name` or `prefix`, else its class; "tie
-    <name>" for a `Tie`, which shares its name with the group it tests),
-    made unique with the rule's index.
+    """A name per rule (its `name` or `prefix`, else its class), made
+    unique with the rule's index.
 
     :param rules: Rules
     :type rules: list
     :rtype: list(str)
     """
     names = [
-        f"tie {rule.name}"
-        if isinstance(rule, Tie)
-        else getattr(rule, "name", None)
+        getattr(rule, "name", None)
         or getattr(rule, "prefix", None)
         or type(rule).__name__
         for rule in rules
@@ -2779,11 +2487,7 @@ def calibrate_threshold(
     group found by the preliminary search, a narrow Hbeta its member rule
     added alone, or the iron template of a `ComponentRule`) is calibrated
     on simulations of `model` without it. Rules that propose nothing in at
-    least `min_rule_sims` simulations keep the global threshold. A `Tie`
-    that applies to `model` is calibrated on simulations of the tied model
-    (`Tie.apply`, or `model` itself if already tied), by the improvement
-    that untying (`Tie.untie`) achieves; one that does not apply keeps the
-    global threshold. The floor
+    least `min_rule_sims` simulations keep the global threshold. The floor
     matters most here: a hypothesis that never improves the criterion on
     noise gives a threshold of 0, which says only that the simulations do
     not reach its tail.
@@ -2888,25 +2592,6 @@ def calibrate_threshold(
                 flux = reduced.eval(reduced.spec.dispersion, reduced_result.values)
                 without[key] = (reduced, flux)
 
-    # Ties that apply to the null model: calibrated on simulations of the
-    # tied model, by what untying gains
-    tied_nulls = {}
-    if per_rule:
-        for key, tie in zip(keys, search.rules, strict=True):
-            if not isinstance(tie, Tie):
-                continue
-            names, _ = tie.select(null)
-            if names is None:
-                continue
-            if tie.is_tied(null, names):
-                tied = copy.deepcopy(null)
-            else:
-                tied = tie.apply(null, names)[0]
-            tied_result, _ = search._fit(tied)
-            if tied_result is not None:
-                flux = tied.eval(tied.spec.dispersion, tied_result.values)
-                tied_nulls[key] = (tie, names, tied, flux)
-
     improvements = np.full(n_sims, np.nan)
     by_key = {key: np.full(n_sims, np.nan) for key in keys}
     for idx in range(n_sims):
@@ -2938,15 +2623,6 @@ def calibrate_threshold(
             if rule_best is not None:
                 by_key[key][idx] = max(red_score - rule_best, 0.0)
 
-        for key, (tie, names, tied, flux) in tied_nulls.items():
-            sim_tied = copy.deepcopy(tied)
-            sim_tied.spec.fluxden = flux + realization
-            tied_result, tied_score = search._fit(sim_tied)
-            if tied_result is None:
-                continue
-            # Untied from the tied best fit (a failed fit gains nothing)
-            _, untied_score = search._fit(tie.untie(sim_tied, names))
-            by_key[key][idx] = max(tied_score - untied_score, 0.0)
     improvements = improvements[np.isfinite(improvements)]
     if improvements.size == 0:
         raise ValueError("calibrate_threshold: all simulations failed.")

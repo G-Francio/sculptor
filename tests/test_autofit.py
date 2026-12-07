@@ -415,9 +415,6 @@ def test_tail_threshold_and_rule_keys():
     assert autofit.tail_threshold(tied, 0.9) == 0.0  # within the zeros
     rules = [_rule(), _rule(), GaussianLineRule("other", redshift=Z)]
     assert autofit.rule_keys(rules) == ["line#0", "line#1", "other"]
-    # A tie shares its name with the group it tests; it gets its own key
-    tie = autofit.Tie("other", ["line"])
-    assert autofit.rule_keys([rules[2], tie]) == ["other", "tie other"]
 
 
 def test_search_uses_the_rule_thresholds():
@@ -562,31 +559,6 @@ def _line_factory(name, cen, fwhm=3000.0):
         return comp, pars
 
     return factory
-
-
-def test_tie_not_applicable_when_the_priors_do_not_overlap():
-    """Widths limited to (100, 1200) and (1200, 10000) km/s cannot be
-    shared: not applicable, instead of clipping one into the other's
-    range."""
-    model = _model(lines=[])
-    for name, (low, upp) in {"a_0": (100, 1200), "b_0": (1200, 10000)}.items():
-        comp, pars = _line_factory(name, CIV, fwhm=1000.0)(model)
-        pars[f"{name}_fwhm_km_s"].prior = scpri.UniformPrior(
-            f"{name}_fwhm_km_s", low, upp
-        )
-        model.add_component(comp)
-        model.add_parameters(pars)
-    tie = autofit.Tie("t", ["a", "b"], args=["fwhm_km_s"])
-    names, reason = tie.select(model)
-    assert names is None and "do not overlap" in reason
-    with pytest.raises(ValueError, match="do not overlap"):
-        tie.apply(model, ["a_0", "b_0"])
-
-    model.parameters["b_0_fwhm_km_s"].prior.low = 500.0
-    names, _ = tie.select(model)
-    tied, _ = tie.apply(model, names)
-    prior = tied.parameters["t_fwhm_km_s"].prior
-    assert (prior.name, prior.low, prior.upp) == ("t_fwhm_km_s", 500.0, 1200.0)
 
 
 def test_component_rule_scales_and_adds_once():
