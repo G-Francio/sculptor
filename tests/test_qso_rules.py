@@ -1,6 +1,8 @@
 """Tests for the quasar rules of the automatic model building
 (`sculptor_extensions.qso_rules`)."""
 
+import copy
+
 import numpy as np
 import pytest
 from astropy import units as u
@@ -786,14 +788,17 @@ def test_ciii_second_component_rule():
     model = _model(cored)
     only = AutoFit(model, rules[:1], threshold=10.0).run().model
     (cand,) = second.propose(only, only.run_quick_fit())
-    assert cand.reject_at_bound == ["CIIIc_b_fwhm_km_s", "CIIIc_fwhm_km_s"]
+    assert cand.reject_at_bound == [
+        "CIIIc_b_fwhm_km_s",
+        ("CIIIc_fwhm_km_s", "upper"),
+    ]
     assert "CIIIc_redsh" not in cand.parameters
 
     result = AutoFit(model, rules, threshold=10.0).run()
     names = [c.name for c in result.model.components]
     assert names == ["PL", "CIIIc", "CIIIc_b"]
     # The complex goes with its second component, which may go alone
-    guard = ["CIIIc_b_fwhm_km_s", "CIIIc_fwhm_km_s"]
+    guard = ["CIIIc_b_fwhm_km_s", ("CIIIc_fwhm_km_s", "upper")]
     assert second.guarded(result.model) == [(guard, ["CIIIc_b"])]
     units = [n for n, _ in AutoFit(model, rules)._removal_units(result.model)]
     assert ["CIIIc", "CIIIc_b"] in units
@@ -808,6 +813,16 @@ def test_ciii_second_component_rule():
     )
     assert widths[0] == pytest.approx(1500.0, rel=0.2)
     assert result.model.parameters["CIIIc_redsh"].value == pytest.approx(Z, abs=1e-3)
+    # The complex's width is guarded at its largest only, as by its own rule
+    # (it may sit at its smallest with the second Gaussian in)
+    params = result.model.parameters
+    key = "CIIIc_fwhm_km_s"
+    for value, hits in ((params[key].prior.low, set()), (params[key].prior.upp, {key})):
+        fake = copy.copy(result.result)
+        fake.at_bound = [key]
+        fake.values = list(result.result.values)
+        fake.values[fake.param_names.index(key)] = value
+        assert autofit._at_guarded_bound(guard, fake, params) == hits
     # Calibrated without their components: the complex also takes the
     # second Gaussian on its redshift
     assert rules[0].null_removals(result.model) == ["CIIIc", "CIIIc_b"]

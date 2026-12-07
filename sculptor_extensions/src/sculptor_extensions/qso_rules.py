@@ -440,9 +440,10 @@ def ciii_second_component_rule(
     complex's redshift and has its own flux and FWHM, a constrained
     hypothesis that the calibration gives its own threshold. Proposed only
     while the complex is in the model; the candidate is rejected if its
-    width or the complex's ends at a bound of `fwhm_range` (at the lower one
-    it is not broad; the two Gaussians may swap roles), and removed if one
-    drifts there later (`ComponentRule(guard=...)`).
+    width ends at a bound of `fwhm_range` (at the lower one it is not
+    broad) or the complex's width at its largest (the complex's own guard,
+    `ciii_complex_rule`: the complex may sit at its smallest width), and
+    removed if one drifts there later (`ComponentRule(guard=...)`).
 
     :param complex_prefix: Name of the complex component
     :type complex_prefix: str
@@ -480,7 +481,7 @@ def ciii_second_component_rule(
         factory,
         linear_param="flux",
         starts=[{width: w} for w in start_fwhm[1:]],
-        guard=[width, f"{complex_prefix}_fwhm_km_s"],
+        guard=[width, (f"{complex_prefix}_fwhm_km_s", "upper")],
     )
 
 
