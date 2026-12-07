@@ -32,15 +32,16 @@ starting at the systemic redshift. Once the group is in the model,
 time (e.g. a narrow Hgamma), each with its flux as the only new
 parameter.
 
-A rule may also name parameters that must not end at a prior bound
-(`Rule.guarded`, e.g. the shared redshift and width of a `LineGroupRule`,
-or a line's width and offset with `GaussianLineRule(guard=...)`; either
-bound, or one only, e.g. a broad line's largest width but not its
-smallest): a candidate is rejected if one does, and when the search converges the
-components of a guarded parameter that has since drifted to a bound are
-removed and the search resumes. Components that share guarded parameters
-are removed together: a group earns the threshold jointly, so backward
-steps test it as a whole, not one member at a time.
+A rule may also name parameters that must not end at a prior bound (its
+`guard=...`, see `Rule.guarded`: e.g. a line's offset and largest width,
+or the shared redshift and width of a `LineGroupRule`; either bound, or
+one only): a candidate is rejected if one does, no backward step is made
+that leaves one there, and when the search converges the components of a
+guarded parameter that has since drifted to a bound are removed and the
+search resumes. Separately, a rule may name components that backward
+steps remove together (`Rule.removal_groups`, e.g. the lines of a
+`LineGroupRule` on their shared parameters): a group earns the
+threshold jointly, so it is tested as a whole, not one member at a time.
 
 The threshold is calibrated by default (`threshold="calibrate"`): a
 preliminary search with a fixed threshold gives a model of the real
@@ -214,11 +215,31 @@ class Candidate:
 BOUND_SIDES = ("lower", "upper")
 
 
-def _guard_entries(guarded):
+def _guard_entries(guarded, known=None):
     """(name, side) of each guarded entry: a name (side None, either
-    bound) or (name, side) with side in `BOUND_SIDES`."""
-    return [
+    bound) or (name, side) with side in `BOUND_SIDES`.
+
+    :raises ValueError: for a side not in `BOUND_SIDES`, or a name not in
+        `known` (if given)
+    """
+    entries = [
         (entry, None) if isinstance(entry, str) else tuple(entry) for entry in guarded
+    ]
+    sides = {side for _, side in entries} - {None, *BOUND_SIDES}
+    if sides:
+        raise ValueError(f"`guard` sides must be in {BOUND_SIDES}, not {sorted(sides)}")
+    if known is not None:
+        unknown = {name for name, _ in entries} - set(known)
+        if unknown:
+            raise ValueError(f"`guard` names unknown arguments {sorted(unknown)}")
+    return entries
+
+
+def _renamed_guard(guard, names):
+    """`guard` entries with each name replaced by `names[name]`."""
+    return [
+        names[name] if side is None else (names[name], side)
+        for name, side in _guard_entries(guard)
     ]
 
 
@@ -241,7 +262,7 @@ def _at_guarded_bound(guarded, result, parameters):
     return hits
 
 
-def _at_bound(candidate, result):
+def _candidate_at_bound(candidate, result):
     """The candidate's `reject_at_bound` parameters at their guarded prior
     bound in `result`."""
     return _at_guarded_bound(candidate.reject_at_bound, result, candidate.parameters)
@@ -325,11 +346,11 @@ class Rule:
         raise NotImplementedError
 
     def guarded(self, model):
-        """Parameters of `model` that must not end at a prior bound, with
-        the components that use them: AutoFit removes those components
-        when, at convergence, one of the parameters is at a bound, and
-        backward steps remove them together, never one alone (except those
-        some rule names in `removable_alone`).
+        """Parameters of `model` that must not end at a prior bound (the
+        rule's `guard`), with the components to remove when one does:
+        AutoFit removes them when, at convergence, one of the parameters
+        is at its guarded bound, and makes no backward step that leaves
+        one there.
 
         :param model: The model
         :type model: sculptor.model.FitModel
@@ -340,10 +361,21 @@ class Rule:
         """
         return []
 
+    def removal_groups(self, model):
+        """Components of `model` that backward steps remove together, never
+        one alone (except those some rule names in `removable_alone`): e.g.
+        lines on shared parameters, which earn the threshold jointly.
+
+        :param model: The model
+        :type model: sculptor.model.FitModel
+        :rtype: list(list(str))
+        """
+        return []
+
     def removable_alone(self, model):
         """Components of `model` that backward steps may also remove on
-        their own, against this rule's threshold, although they share
-        guarded parameters (e.g. `CompanionLineRule`'s lines on a group's
+        their own, against this rule's threshold, although they are in a
+        removal group (e.g. `CompanionLineRule`'s lines on a group's
         kinematics: they go with the group, but the group does not need
         them).
 
@@ -357,13 +389,13 @@ class Rule:
         """Components of `model` that represent this rule's hypothesis:
         `calibrate_threshold` calibrates the rule on simulations of `model`
         without them (else it measures adding the hypothesis twice). Default:
-        the guarded components.
+        the components of the removal groups.
 
         :param model: The model
         :type model: sculptor.model.FitModel
         :rtype: list(str)
         """
-        return [name for _, comps in self.guarded(model) for name in comps]
+        return [name for comps in self.removal_groups(model) for name in comps]
 
 
 class GaussianLineRule(Rule):
@@ -456,15 +488,7 @@ class GaussianLineRule(Rule):
         self.start_fwhm_factors = tuple(start_fwhm_factors)
         self.guard = tuple(guard)
         args = FitComponent("check", self.function).function_args
-        entries = _guard_entries(self.guard)
-        unknown = {arg for arg, _ in entries} - set(args)
-        if unknown:
-            raise ValueError(f"`guard` names unknown arguments {sorted(unknown)}")
-        sides = {side for _, side in entries} - {None, *BOUND_SIDES}
-        if sides:
-            raise ValueError(
-                f"`guard` sides must be in {BOUND_SIDES}, not {sorted(sides)}"
-            )
+        _guard_entries(self.guard, known=args)
         missing = {"redsh", "flux", "fwhm_km_s"} - set(args)
         if missing:
             raise ValueError(f"`function` lacks the arguments {sorted(missing)}")
@@ -881,14 +905,7 @@ class ComponentRule(Rule):
         self.prior_factor = prior_factor
         self.starts = [dict(start) for start in starts]
         self.guard = list(guard)
-        sides = {side for _, side in _guard_entries(self.guard)} - {
-            None,
-            *BOUND_SIDES,
-        }
-        if sides:
-            raise ValueError(
-                f"`guard` sides must be in {BOUND_SIDES}, not {sorted(sides)}"
-            )
+        _guard_entries(self.guard)
         self._produced = set()
 
     def owned(self, model):
@@ -899,6 +916,18 @@ class ComponentRule(Rule):
         :rtype: list(str)
         """
         return [c.name for c in model.components if c.name in self._produced]
+
+    def removal_groups(self, model):
+        """The rule's components with those using their parameters
+        (`null_removals`, e.g. a second CIII] Gaussian on the complex's
+        redshift).
+
+        :param model: The model
+        :type model: sculptor.model.FitModel
+        :rtype: list(list(str))
+        """
+        names = self.null_removals(model)
+        return [names] if names else []
 
     def guarded(self, model):
         """The `guard` parameters in `model` that vary, with the rule's
@@ -1034,13 +1063,13 @@ class LineGroupRule(Rule):
     steps may later remove the optional members' components alone, against
     the group's threshold (`removable_alone`). It is proposed while no
     component uses its shared parameters (`<name>_<arg>`) and every member
-    rule has room. The shared parameters are guarded (`guarded`): the
-    group is rejected if one ends at a prior bound (a width at a bound of
-    `fwhm_range` is not narrow, a redshift at +-`velocity_range` not
-    systemic), and removed if one drifts there later. The components are
-    named and owned by the member rules; backward steps remove them
-    together (with any `CompanionLineRule` lines), except those of the
-    optional members.
+    rule has room. The shared parameters are guarded (`guard`, default
+    all of them at both bounds): the group is rejected if one ends at a
+    prior bound (a width at a bound of `fwhm_range` is not narrow, a
+    redshift at +-`velocity_range` not systemic), and removed if one
+    drifts there later. The components are named and owned by the member
+    rules; backward steps remove them together (`removal_groups`, with any
+    `CompanionLineRule` lines), except those of the optional members.
 
     :param name: Name of the group and prefix of the shared parameters
     :type name: str
@@ -1069,6 +1098,11 @@ class LineGroupRule(Rule):
         these, if any member remains), and whose components backward steps
         may remove alone
     :type optional_members: list(str)
+    :param guard: Shared arguments that must not end at a prior bound (an
+        argument, or (argument, side) for one bound only, side "lower" or
+        "upper"; see `GaussianLineRule`); None (default) for all of
+        `args` at both bounds, () for none
+    :type guard: tuple(str or tuple(str, str))
     """
 
     def __init__(
@@ -1083,6 +1117,7 @@ class LineGroupRule(Rule):
         prior_factor=PRIOR_FACTOR,
         after_members=True,
         optional_members=(),
+        guard=None,
     ):
         for member in members:
             if member.lines is None or len(member.lines) != 1:
@@ -1100,6 +1135,8 @@ class LineGroupRule(Rule):
             else list(start_fwhm)
         )
         self.args = list(args)
+        self.guard = tuple(self.args if guard is None else guard)
+        _guard_entries(self.guard, known=self.args)
         self.prior_factor = prior_factor
         self.after_members = after_members
         self.optional_members = list(optional_members)
@@ -1148,15 +1185,29 @@ class LineGroupRule(Rule):
             and set(c.param_mapping.values()) & shared
         ]
 
+    def _guarded_shared(self):
+        """`guard` with the shared parameters' names."""
+        return _renamed_guard(self.guard, self.shared_names())
+
     def guarded(self, model):
-        """The shared parameters, with the components that use them.
+        """The `guard` parameters, with the components that use them.
 
         :param model: The model
         :type model: sculptor.model.FitModel
-        :rtype: list(tuple(list(str), list(str)))
+        :rtype: list(tuple(list, list(str)))
         """
         comps = self.on_shared(model)
-        return [(list(self.shared_names().values()), comps)] if comps else []
+        return [(self._guarded_shared(), comps)] if comps and self.guard else []
+
+    def removal_groups(self, model):
+        """The components on the shared parameters.
+
+        :param model: The model
+        :type model: sculptor.model.FitModel
+        :rtype: list(list(str))
+        """
+        comps = self.on_shared(model)
+        return [comps] if comps else []
 
     def removable_alone(self, model):
         """The optional members' components on the shared parameters (see
@@ -1289,7 +1340,7 @@ class LineGroupRule(Rule):
             components=comps,
             parameters=pars,
             starts=starts[1:],
-            reject_at_bound=[self.shared_name(arg) for arg in self.args],
+            reject_at_bound=self._guarded_shared(),
         )
 
     def _peak_redshift(self, model, result, fwhm, members):
@@ -1762,7 +1813,10 @@ class AutoFit:
             if trial_result is None:
                 key = (2, np.inf)
             else:
-                key = (int(bool(_at_bound(candidate, trial_result))), trial_score)
+                key = (
+                    int(bool(_candidate_at_bound(candidate, trial_result))),
+                    trial_score,
+                )
             if best_key is None or key < best_key:
                 if best_key is not None:
                     logger.debug(
@@ -1775,7 +1829,7 @@ class AutoFit:
     def _rejected_at_bound(self, candidate, result):
         """Whether the candidate's fit is rejected for parameters at a prior
         bound (its `reject_at_bound` ones)."""
-        own = _at_bound(candidate, result)
+        own = _candidate_at_bound(candidate, result)
         if own:
             logger.debug(
                 f"AutoFit: {candidate.description}: rejected, "
@@ -1792,17 +1846,18 @@ class AutoFit:
 
     def _removal_units(self, model):
         """What a backward step may remove: each removable component on its
-        own, except that components sharing guarded parameters (see
-        `Rule.guarded`) go together; each unit with the key of the rule
-        that owns it (the guarding rule for a group, the `removable_alone`
-        rule for a component it names; None if no rule owns it).
+        own, except that the components of a removal group (see
+        `Rule.removal_groups`) go together; each unit with the key of the
+        rule that owns it (the grouping rule for a group, the
+        `removable_alone` rule for a component it names; None if no rule
+        owns it).
 
         :rtype: list(tuple(list(str), str))
         """
         removable = self._removable(model)
         units, grouped, alone = [], set(), {}
         for key, rule in zip(self.rule_keys, self.rules, strict=True):
-            for _, comps in rule.guarded(model):
+            for comps in rule.removal_groups(model):
                 if all(name in removable for name in comps):
                     units.append((list(comps), key))
                 grouped.update(comps)
@@ -2184,7 +2239,7 @@ class AutoFit:
             logger.info(f"AutoFit: {label}: {n_clipped} pixels clipped, re-scored")
         return model, result, score
 
-    def _guarded_at_bound(self, model, result):
+    def _guarded_params_at_bound(self, model, result):
         """Guarded parameters of `model` (see `Rule.guarded`) at their
         guarded prior bound in `result`."""
         return {
@@ -2207,7 +2262,7 @@ class AutoFit:
         """
         while True:
             worst = None
-            before = self._guarded_at_bound(model, result)
+            before = self._guarded_params_at_bound(model, result)
             for names, key in self._removal_units(model):
                 trial = model
                 for name in names:
@@ -2217,7 +2272,7 @@ class AutoFit:
                 trial_result, trial_score = self._fit(trial)
                 if trial_result is None:
                     continue
-                bad = self._guarded_at_bound(trial, trial_result) - before
+                bad = self._guarded_params_at_bound(trial, trial_result) - before
                 if bad:
                     logger.debug(
                         f"AutoFit: remove {', '.join(names)}: rejected, "

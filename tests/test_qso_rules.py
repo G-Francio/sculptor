@@ -405,6 +405,32 @@ def test_narrow_line_group_found_at_systemic():
     assert group_step > 2  # after the broad Hbeta and the [OIII] outflow
 
 
+def test_group_guard_is_separate_from_its_removal_group():
+    """`guard` sets what must not end at a bound (default: every shared
+    argument, both bounds); the lines on the shared parameters are removed
+    together either way."""
+    model, lines, z = _weak_narrow_model(1.0)
+    group = qr.narrow_line_group(lines, z)
+    found = AutoFit(model, [*lines, group]).run().model
+    members = sorted(group.on_shared(found))
+    assert len(members) == 2
+    assert group.guarded(found) == [(["narrow_redsh", "narrow_fwhm_km_s"], members)]
+    assert group.removal_groups(found) == [members]
+
+    upper = qr.narrow_line_group(lines, z, guard=[("fwhm_km_s", "upper")])
+    assert upper.guarded(found) == [([("narrow_fwhm_km_s", "upper")], members)]
+    unguarded = qr.narrow_line_group(lines, z, guard=())
+    assert unguarded.guarded(found) == []
+    assert unguarded.removal_groups(found) == [members]
+    units = AutoFit(model, [*lines, unguarded])._removal_units(found)
+    assert (members, "narrow") in [(sorted(n), k) for n, k in units]
+
+    with pytest.raises(ValueError, match="unknown"):
+        qr.narrow_line_group(lines, z, guard=["flux"])
+    with pytest.raises(ValueError, match="sides"):
+        qr.narrow_line_group(lines, z, guard=[("redsh", "left")])
+
+
 def test_backward_step_keeps_a_line_the_group_cannot_replace():
     """Without the broad Hbeta the narrow group's width goes to its bound:
     the backward step does not remove the broad line, however high its
