@@ -633,7 +633,7 @@ def test_optional_member_removed_alone():
     assert group.removable_alone(start) == oiii
     assert whole.removable_alone(start) == []
     fit = AutoFit(start, [*lines, group])
-    assert oiii in fit._removal_units(start)
+    assert oiii in [n for n, _ in fit._removal_units(start)]
     result, score = fit._fit(start)
     kept, *_ = fit._backward(start, result, score, [], set(), threshold=10.0)
     comps = {c.name: c for c in kept.components}
@@ -658,8 +658,9 @@ def test_group_removed_as_a_whole():
     result = fit.run()
     tied = _narrow_members({c.name: c for c in result.model.components})
     assert {name.split("_")[0] for name in tied} == {"Hbeta", "OIII"}
-    assert sorted(tied) in [sorted(u) for u in fit._removal_units(result.model)]
-    assert [tied[0]] not in fit._removal_units(result.model)
+    units = [n for n, _ in fit._removal_units(result.model)]
+    assert sorted(tied) in [sorted(u) for u in units]
+    assert [tied[0]] not in units
 
 
 def test_group_rule_calibrated_without_its_group():
@@ -698,9 +699,9 @@ def test_group_calibrated_without_narrow_lines_added_alone(monkeypatch):
     removed = []
     without = autofit.AutoFit._without
 
-    def spy(model, name, copy_model=True):
+    def spy(model, name):
         removed.append(name)
-        return without(model, name, copy_model)
+        return without(model, name)
 
     monkeypatch.setattr(autofit.AutoFit, "_without", staticmethod(spy))
     cal = autofit.calibrate_threshold(
@@ -774,7 +775,7 @@ def test_narrow_companion_on_the_group_kinematics():
     assert companion.propose(found.model, found.result) == []  # once
 
     # Removed alone against its own threshold, or with the group
-    units = fit._keyed_removal_units(found.model)
+    units = fit._removal_units(found.model)
     assert ([name], "narrow Hgamma") in units
     grouped = next(u for u, key in units if key == "narrow")
     assert name in grouped and len(grouped) == 3
@@ -920,7 +921,7 @@ def test_ciii_second_component_rule():
     # The complex goes with its second component, which may go alone
     guard = ["CIIIc_b_fwhm_km_s", "CIIIc_fwhm_km_s"]
     assert second.guarded(result.model) == [(guard, ["CIIIc_b"])]
-    units = AutoFit(model, rules)._removal_units(result.model)
+    units = [n for n, _ in AutoFit(model, rules)._removal_units(result.model)]
     assert ["CIIIc", "CIIIc_b"] in units
     assert ["CIIIc_b"] in units
     assert ["CIIIc"] not in units

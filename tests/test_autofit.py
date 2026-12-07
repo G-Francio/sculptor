@@ -280,8 +280,8 @@ def test_calibrate_threshold_grows_with_correlated_noise():
     corr_model = _model(lines=[], noise=raw * ERR / raw.std())
     corr = calibrate_threshold(corr_model, [_rule()], n_sims=5, quantiles=[0.9])
     assert list(corr.thresholds) == [0.9]
-    assert corr.threshold(0.9) > white.threshold(0.9)
-    assert corr.threshold(0.9) > 10
+    assert corr.thresholds[0.9] > np.quantile(white.improvements, 0.9)
+    assert corr.thresholds[0.9] > 10
 
     with pytest.raises(ValueError, match="Unknown noise"):
         calibrate_threshold(corr_model, [_rule()], noise="pink")
@@ -875,7 +875,6 @@ def test_calibration_reports_every_quantile():
         assert value == pytest.approx(np.quantile(imp, quantile))
         low, high = calibration.intervals[quantile]
         assert low <= high
-    assert calibration.threshold(0.7) == pytest.approx(np.quantile(imp, 0.7))
     assert calibration.n_fits > 20
     text = str(calibration)
     assert "20 simulations" in text and "80.0% quantile" in text
@@ -890,7 +889,6 @@ def test_calibration_threshold_floor():
     floored = calibrate_threshold(_model(lines=[]), [silent], n_sims=5)
     assert np.all(floored.improvements == 0)
     assert floored.thresholds == {0.95: 10.0, 0.99: 10.0}
-    assert floored.threshold(0.5) == 10.0
     assert "the floor; quantile 0.0" in str(floored)
 
     raw = calibrate_threshold(_model(lines=[]), [silent], n_sims=5, min_threshold=0.0)

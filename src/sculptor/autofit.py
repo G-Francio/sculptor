@@ -810,10 +810,6 @@ class ComponentRule(Rule):
         -> value (see `Candidate.starts`); with `linear_param`, its value is
         re-estimated for each
     :type starts: list(dict)
-    :param reject_at_bound: Parameter names (see
-        `Candidate.reject_at_bound`): the candidate is rejected if one ends
-        at a prior bound
-    :type reject_at_bound: list(str)
     :param guard: Parameter names, or (name, side) for one bound only (see
         `Rule.guarded`), that must not end at a prior bound: the candidate
         is rejected if one does, and once added, the rule's components (with
@@ -831,7 +827,6 @@ class ComponentRule(Rule):
         linear_param=None,
         prior_factor=100.0,
         starts=(),
-        reject_at_bound=(),
         guard=(),
     ):
         self.name = name
@@ -846,7 +841,6 @@ class ComponentRule(Rule):
         )
         self.prior_factor = prior_factor
         self.starts = [dict(start) for start in starts]
-        self.reject_at_bound = list(reject_at_bound)
         self.guard = list(guard)
         sides = {side for _, side in _guard_entries(self.guard)} - {
             None,
@@ -942,7 +936,7 @@ class ComponentRule(Rule):
                 components=list(comps),
                 parameters=dict(params),
                 starts=self._starts(model, result, comps, params),
-                reject_at_bound=[*self.reject_at_bound, *self.guard],
+                reject_at_bound=list(self.guard),
             )
         ]
 
@@ -2036,16 +2030,9 @@ class AutoFit:
     def _removal_units(self, model):
         """What a backward step may remove: each removable component on its
         own, except that components sharing guarded parameters (see
-        `Rule.guarded`) go together.
-
-        :rtype: list(list(str))
-        """
-        return [names for names, _ in self._keyed_removal_units(model)]
-
-    def _keyed_removal_units(self, model):
-        """`_removal_units` with the key of the rule that owns each unit
-        (the guarding rule for a group, the `removable_alone` rule for a
-        component it names; None if no rule owns it).
+        `Rule.guarded`) go together; each unit with the key of the rule
+        that owns it (the guarding rule for a group, the `removable_alone`
+        rule for a component it names; None if no rule owns it).
 
         :rtype: list(tuple(list(str), str))
         """
@@ -2078,10 +2065,10 @@ class AutoFit:
         return new
 
     @staticmethod
-    def _without(model, name, copy_model=True):
-        """Copy of `model` (or `model` itself) without component `name` and
-        the parameters only it used."""
-        new = copy.deepcopy(model) if copy_model else model
+    def _without(model, name):
+        """Copy of `model` without component `name` and the parameters only
+        it used."""
+        new = copy.deepcopy(model)
         new.components = [c for c in new.components if c.name != name]
         used = {key for c in new.components for key in c.get_arg_keys()}
         new.parameters = {k: p for k, p in new.parameters.items() if k in used}
@@ -2505,7 +2492,7 @@ class AutoFit:
         while True:
             worst = None
             before = self._guarded_at_bound(model, result)
-            for names, key in self._keyed_removal_units(model):
+            for names, key in self._removal_units(model):
                 trial = model
                 for name in names:
                     trial = self._without(trial, name)
@@ -2664,17 +2651,6 @@ class Calibration:
         :rtype: dict
         """
         return {key: values[quantile] for key, values in self.by_rule.items()}
-
-    def threshold(self, quantile):
-        """The threshold at `quantile` (computed if it was not requested).
-
-        :param quantile: Quantile, e.g. 0.95
-        :type quantile: float
-        :rtype: float
-        """
-        if quantile in self.thresholds:
-            return self.thresholds[quantile]
-        return max(float(np.quantile(self.improvements, quantile)), self.min_threshold)
 
     def __str__(self):
         imp = self.improvements
