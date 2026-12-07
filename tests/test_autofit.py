@@ -591,6 +591,31 @@ def test_linear_amplitude_with_the_resolution():
     assert cand.parameters["CIII_x_flux"].value == pytest.approx(15.0, rel=0.05)
 
 
+def test_linear_start_of_several_components():
+    """Joint least-squares start: a component the residuals do not ask for
+    starts at 1% of the strongest; none positive, nothing to propose."""
+    base = _model(lines=[(15.0, CIII, 3000.0)])
+    result = base.run_quick_fit()
+    comps, params, keys = [], {}, []
+    for name, rest in (("a", CIII), ("b", CIV)):
+        comp, pars = _line_factory(name, rest)(base)
+        comps.append(comp)
+        params.update(pars)
+        keys.append(f"{name}_flux")
+    values = autofit._linear_start(base, result, comps, params, keys)
+    assert values[0] == pytest.approx(15.0, rel=0.1)
+    assert values[1] == pytest.approx(0.01 * values[0])
+    assert autofit._set_linear_start(base, result, comps, params, keys, 50.0)
+    assert params["b_flux"].prior.upp == pytest.approx(50 * values[0])
+    absent = _model(lines=[(-15.0, CIII, 3000.0)])
+    assert (
+        autofit._linear_start(
+            absent, absent.run_quick_fit(), comps[:1], params, keys[:1]
+        )
+        is None
+    )
+
+
 def test_component_rule_calibrated_without_its_component():
     """A component the preliminary model already has: its rule proposes
     nothing on that null, so it is calibrated on simulations without it

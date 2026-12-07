@@ -105,6 +105,10 @@ _FWHM_TO_SIGMA = 1 / np.sqrt(8 * np.log(2))
 # narrow Hgamma added at a BIC gain of 1.6)
 MIN_THRESHOLD = 10.0
 
+# Upper bound of the flux prior of a new component, in units of its
+# least-squares estimate on the residuals
+PRIOR_FACTOR = 100.0
+
 # Loggers of the quick fits run during the search; their per-fit messages
 # are silenced (warnings included: candidates at prior bounds are expected)
 _FIT_LOGGERS = ("sculptor.quick_fit", "sculptor.model")
@@ -532,6 +536,36 @@ class GaussianLineRule(Rule):
             idx += 1
         return f"{self.prefix}_{idx}"
 
+    def line_component(self, model, shared=None):
+        """A new component of the rule's line (it needs one in `lines`),
+        with the center and the `fixed` arguments fixed, for a
+        `LineGroupRule` or `CompanionLineRule`.
+
+        :param model: The model (for the free name)
+        :type model: sculptor.model.FitModel
+        :param shared: Argument -> name of a parameter of other components
+            the new one uses instead of its own (e.g. "redsh" ->
+            "narrow_redsh")
+        :type shared: dict
+        :return: The component, its own parameters, and the parameters it
+            no longer needs (argument -> parameter, e.g. templates of the
+            shared ones)
+        :rtype: (FitComponent, dict, dict)
+        """
+        comp = FitComponent(self._new_name(model), self.function)
+        pars = comp.create_params()
+        if "cen" in comp.function_args:
+            pars[f"{comp.name}_cen"].value = self.lines[0]
+            pars[f"{comp.name}_cen"].vary = False
+        for arg, value in self.fixed.items():
+            pars[f"{comp.name}_{arg}"].value = value
+            pars[f"{comp.name}_{arg}"].vary = False
+        replaced = {}
+        for arg, name in (shared or {}).items():
+            replaced[arg] = pars.pop(f"{comp.name}_{arg}")
+            comp.param_mapping[arg] = name
+        return comp, pars, replaced
+
     def significance_map(self, model, result, fwhm_km_s):
         """Matched-filter search for one Gaussian width on the residuals.
 
@@ -657,13 +691,10 @@ class GaussianLineRule(Rule):
             pars[f"{name}_{arg}"].value = value
             pars[f"{name}_{arg}"].vary = False
 
-        flux_key = f"{name}_flux"
-        pars[flux_key].value = 1.0
-        amp = _linear_amplitude(model, result, comp, pars, flux_key)
-        if amp is None or amp <= 0:
+        if not _set_linear_start(
+            model, result, [comp], pars, [f"{name}_flux"], PRIOR_FACTOR
+        ):
             return None
-        pars[flux_key].value = amp
-        pars[flux_key].prior = UniformPrior(flux_key, 0.0, 100 * amp)
         return Candidate(
             description=f"add emission {name} at {where}, FWHM {fwhm:.0f} km/s "
             f"({signif:.1f} sigma)",
@@ -680,7 +711,6 @@ class GaussianLineRule(Rule):
         the width, each with its least-squares flux; near-duplicate starts
         are dropped."""
         keys = {arg: comp.param_mapping[arg] for arg in ("redsh", "fwhm_km_s", "flux")}
-        prior = pars[keys["flux"]].prior
         variants = [(o, w) for _, o, w, _ in others]
         variants += [(obs, factor * fwhm) for factor in self.start_fwhm_factors]
 
@@ -699,22 +729,13 @@ class GaussianLineRule(Rule):
             trial = copy.deepcopy(pars)
             for key, value in start.items():
                 trial[key].value = value
-            trial[keys["flux"]].value = 1.0
-            amp = _linear_amplitude(model, result, comp, trial, keys["flux"])
-            if amp is None or amp <= 0:
+            values = _linear_start(model, result, [comp], trial, [keys["flux"]])
+            if values is None:
                 continue
             tried.append((at, width))
-            start[keys["flux"]] = float(np.clip(amp, prior.low, prior.upp))
+            start.update(_clipped_start(pars, [keys["flux"]], values))
             starts.append(start)
         return starts
-
-
-def _linear_amplitude(model, result, comp, params, key):
-    """Least-squares amplitude of a new component on the residuals of the
-    current fit, for a component linear in parameter `key` (evaluated with
-    `key` = 1); None if it has no flux in the fit."""
-    amps = _linear_amplitudes(model, result, [comp], params, [key])
-    return None if amps is None else float(amps[0])
 
 
 def _linear_amplitudes(model, result, comps, params, keys):
@@ -752,18 +773,44 @@ def _linear_amplitudes(model, result, comps, params, keys):
         return None
 
 
-def _scaled_fluxes(amps, signs, prior_factor):
-    """Starting values and uniform prior bounds of the linear parameters of
-    a new group of components from their least-squares amplitudes (`signs`:
-    +1 emission, -1 absorption): those of the wrong sign start at 1% of the
-    strongest. None if none has the right sign."""
-    signed = np.asarray(amps) * np.asarray(signs)
-    top = np.max(signed)
+def _linear_start(model, result, comps, params, keys):
+    """Least-squares starting values of the linear parameters `keys` (e.g.
+    fluxes) of new components on the residuals of the current fit,
+    estimated jointly; those that come out negative start at 1% of the
+    largest. None if none is positive: the residuals do not ask for the
+    components.
+
+    :rtype: list(float) or None
+    """
+    amps = _linear_amplitudes(model, result, comps, params, keys)
+    if amps is None:
+        return None
+    top = float(np.max(amps))
     if not top > 0:
         return None
-    values = np.maximum(signed, 0.01 * top) * signs
-    bounds = [tuple(sorted([0.0, prior_factor * top * sign])) for sign in signs]
-    return [float(v) for v in values], bounds
+    return [float(v) for v in np.maximum(amps, 0.01 * top)]
+
+
+def _set_linear_start(model, result, comps, params, keys, prior_factor):
+    """Set the linear parameters `keys` of new components in `params` to
+    their least-squares start (`_linear_start`), with uniform priors from 0
+    to `prior_factor` times the largest. False (nothing set) if the
+    residuals do not ask for the components."""
+    values = _linear_start(model, result, comps, params, keys)
+    if values is None:
+        return False
+    for key, value in zip(keys, values, strict=True):
+        params[key].value = value
+        params[key].prior = UniformPrior(key, 0.0, prior_factor * max(values))
+    return True
+
+
+def _clipped_start(params, keys, values):
+    """`keys` -> `values`, each clipped to its parameter's prior."""
+    return {
+        key: float(np.clip(value, params[key].prior.low, params[key].prior.upp))
+        for key, value in zip(keys, values, strict=True)
+    }
 
 
 class ComponentRule(Rule):
@@ -817,7 +864,7 @@ class ComponentRule(Rule):
         factory,
         max_uses=1,
         linear_param=None,
-        prior_factor=100.0,
+        prior_factor=PRIOR_FACTOR,
         starts=(),
         guard=(),
     ):
@@ -943,17 +990,10 @@ class ComponentRule(Rule):
             trial = copy.deepcopy(params)
             for name, value in start.items():
                 trial[name].value = value
-            amps = _linear_amplitudes(model, result, comps[:1], trial, keys)
-            scaled = (
-                None if amps is None else _scaled_fluxes(amps, [1.0] * len(keys), 1)
-            )
-            if scaled is None:
+            values = _linear_start(model, result, comps[:1], trial, keys)
+            if values is None:
                 continue
-            start = dict(start)
-            for key, value in zip(keys, scaled[0], strict=True):
-                prior = params[key].prior
-                start[key] = float(np.clip(value, prior.low, prior.upp))
-            starts.append(start)
+            starts.append({**start, **_clipped_start(params, keys, values)})
         return starts
 
     def _scale(self, model, result, comps, params):
@@ -962,18 +1002,7 @@ class ComponentRule(Rule):
         if len(comps) != 1:
             raise ValueError("linear_param needs a factory with one component")
         keys = [comps[0].param_mapping[p] for p in self.linear_params]
-        amps = _linear_amplitudes(model, result, comps, params, keys)
-        scaled = (
-            None
-            if amps is None
-            else _scaled_fluxes(amps, [1.0] * len(keys), self.prior_factor)
-        )
-        if scaled is None:
-            return False
-        for key, value, bounds in zip(keys, *scaled, strict=True):
-            params[key].value = value
-            params[key].prior = UniformPrior(key, *bounds)
-        return True
+        return _set_linear_start(model, result, comps, params, keys, self.prior_factor)
 
 
 class LineGroupRule(Rule):
@@ -1051,7 +1080,7 @@ class LineGroupRule(Rule):
         velocity_range=1000.0,
         start_fwhm=None,
         args=("redsh", "fwhm_km_s"),
-        prior_factor=100.0,
+        prior_factor=PRIOR_FACTOR,
         after_members=True,
         optional_members=(),
     ):
@@ -1091,6 +1120,34 @@ class LineGroupRule(Rule):
         """Name of the shared parameter of `arg`."""
         return f"{self.name}_{arg}"
 
+    def shared_names(self):
+        """Argument -> name of its shared parameter.
+
+        :rtype: dict
+        """
+        return {arg: self.shared_name(arg) for arg in self.args}
+
+    def on_shared(self, model, rules=None):
+        """Components of `model` that use the shared parameters (of
+        `rules` only, if given: e.g. a member's).
+
+        :param model: The model
+        :type model: sculptor.model.FitModel
+        :param rules: Rules that own the components, or None for any
+        :type rules: list(Rule)
+        :rtype: list(str)
+        """
+        shared = set(self.shared_names().values())
+        owned = None
+        if rules is not None:
+            owned = {name for rule in rules for name in rule.owned(model)}
+        return [
+            c.name
+            for c in model.components
+            if (owned is None or c.name in owned)
+            and set(c.param_mapping.values()) & shared
+        ]
+
     def guarded(self, model):
         """The shared parameters, with the components that use them.
 
@@ -1098,13 +1155,8 @@ class LineGroupRule(Rule):
         :type model: sculptor.model.FitModel
         :rtype: list(tuple(list(str), list(str)))
         """
-        shared = [self.shared_name(arg) for arg in self.args]
-        comps = [
-            c.name
-            for c in model.components
-            if set(c.param_mapping.values()) & set(shared)
-        ]
-        return [(shared, comps)] if comps else []
+        comps = self.on_shared(model)
+        return [(list(self.shared_names().values()), comps)] if comps else []
 
     def removable_alone(self, model):
         """The optional members' components on the shared parameters (see
@@ -1115,18 +1167,9 @@ class LineGroupRule(Rule):
         :type model: sculptor.model.FitModel
         :rtype: list(str)
         """
-        shared = {self.shared_name(arg) for arg in self.args}
-        names = []
-        for member in self.members:
-            if member.prefix not in self.optional_members:
-                continue
-            owned = set(member.owned(model))
-            names += [
-                c.name
-                for c in model.components
-                if c.name in owned and set(c.param_mapping.values()) & shared
-            ]
-        return names
+        return self.on_shared(
+            model, [m for m in self.members if m.prefix in self.optional_members]
+        )
 
     def null_removals(self, model):
         """The group's components and the members' components narrower
@@ -1163,7 +1206,7 @@ class LineGroupRule(Rule):
         :return: Zero to two candidates
         :rtype: list(Candidate)
         """
-        if any(self.shared_name(arg) in model.parameters for arg in self.args):
+        if any(name in model.parameters for name in self.shared_names().values()):
             return []
         # Members whose line the fit covers (e.g. not Halpha at z ~ 7)
         members = [m for m in self.members if m._search_mask(model).any()]
@@ -1202,19 +1245,9 @@ class LineGroupRule(Rule):
         }
         comps, pars = [], {}
         for member in members:
-            cname = member._new_name(model)
-            comp = FitComponent(cname, member.function)
-            own = comp.create_params()
-            if "cen" in comp.function_args:
-                own[f"{cname}_cen"].value = member.lines[0]
-                own[f"{cname}_cen"].vary = False
-            for arg, value in member.fixed.items():
-                own[f"{cname}_{arg}"].value = value
-                own[f"{cname}_{arg}"].vary = False
-            for arg in self.args:
-                param = own.pop(f"{cname}_{arg}")
+            comp, own, replaced = member.line_component(model, self.shared_names())
+            for arg, param in replaced.items():
                 shared = self.shared_name(arg)
-                comp.param_mapping[arg] = shared
                 if shared not in pars:
                     param.name = shared
                     if arg in start:
@@ -1227,29 +1260,23 @@ class LineGroupRule(Rule):
             pars.update(own)
 
         keys = [comp.param_mapping["flux"] for comp in comps]
-        signs = [1.0] * len(members)
         valid = []
         for variant in self._variants(model, result, pars, members):
             trial = copy.deepcopy(pars)
             for key, value in variant.items():
                 trial[key].value = value
-            amps = _linear_amplitudes(model, result, comps, trial, keys)
-            scaled = None if amps is None else _scaled_fluxes(amps, signs, 1.0)
-            if scaled is not None:
-                valid.append((variant, scaled[0]))
+            values = _linear_start(model, result, comps, trial, keys)
+            if values is not None:
+                valid.append((variant, values))
         if not valid:
             return None
-        top = max(abs(v) for _, values in valid for v in values)
-        for key, sign in zip(keys, signs, strict=True):
-            bounds = sorted([0.0, sign * self.prior_factor * top])
-            pars[key].prior = UniformPrior(key, *bounds)
-        starts = []
-        for variant, values in valid:
-            start = dict(variant)
-            for key, value in zip(keys, values, strict=True):
-                prior = pars[key].prior
-                start[key] = float(np.clip(value, prior.low, prior.upp))
-            starts.append(start)
+        top = max(v for _, values in valid for v in values)
+        for key in keys:
+            pars[key].prior = UniformPrior(key, 0.0, self.prior_factor * top)
+        starts = [
+            {**variant, **_clipped_start(pars, keys, values)}
+            for variant, values in valid
+        ]
         for key, value in starts[0].items():
             pars[key].value = value
 
@@ -1342,9 +1369,6 @@ class CompanionLineRule(Rule):
         self.member = member
         self.name = f"{group.name} {member.prefix}" if name is None else name
 
-    def _shared(self):
-        return {self.group.shared_name(arg) for arg in self.group.args}
-
     def owned(self, model):
         """The member rule owns the components.
 
@@ -1359,13 +1383,7 @@ class CompanionLineRule(Rule):
         :type model: sculptor.model.FitModel
         :rtype: list(str)
         """
-        owned = set(self.member.owned(model))
-        shared = self._shared()
-        return [
-            c.name
-            for c in model.components
-            if c.name in owned and set(c.param_mapping.values()) & shared
-        ]
+        return self.group.on_shared(model, [self.member])
 
     def removable_alone(self, model):
         """The companions (see `Rule.removable_alone`).
@@ -1392,34 +1410,21 @@ class CompanionLineRule(Rule):
         :rtype: list(Candidate)
         """
         member = self.member
-        if not self._shared() <= set(model.parameters):
+        if not set(self.group.shared_names().values()) <= set(model.parameters):
             return []
         if self.companions(model) or not member._search_mask(model).any():
             return []
         if len(member.owned(model)) >= member.max_components:
             return []
-        cname = member._new_name(model)
-        comp = FitComponent(cname, member.function)
-        pars = comp.create_params()
-        if "cen" in comp.function_args:
-            pars[f"{cname}_cen"].value = member.lines[0]
-            pars[f"{cname}_cen"].vary = False
-        for arg, value in member.fixed.items():
-            pars[f"{cname}_{arg}"].value = value
-            pars[f"{cname}_{arg}"].vary = False
-        for arg in self.group.args:
-            del pars[f"{cname}_{arg}"]
-            comp.param_mapping[arg] = self.group.shared_name(arg)
+        comp, pars, _ = member.line_component(model, self.group.shared_names())
         flux_key = comp.param_mapping["flux"]
-        pars[flux_key].value = 1.0
-        amp = _linear_amplitude(model, result, comp, pars, flux_key)
-        if amp is None or amp <= 0:
+        if not _set_linear_start(
+            model, result, [comp], pars, [flux_key], self.group.prior_factor
+        ):
             return []
-        pars[flux_key].value = amp
-        pars[flux_key].prior = UniformPrior(flux_key, 0.0, 100 * amp)
         return [
             Candidate(
-                description=f"add {cname} at line {member.lines[0]:.2f} A on the "
+                description=f"add {comp.name} at line {member.lines[0]:.2f} A on the "
                 f"{self.group.name} group's kinematics",
                 components=[comp],
                 parameters=pars,
