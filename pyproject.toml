@@ -73,7 +73,7 @@ dev = [
 testpaths = ["tests"]
 
 [tool.ruff]
-extend-exclude = ["_ground_truth", "deprecated"]
+extend-exclude = ["_ground_truth", "deprecated", "docs"]
 # pre-commit passes explicit filenames to ruff, which otherwise ignores
 # exclude/extend-exclude for paths given directly on the command line.
 force-exclude = true

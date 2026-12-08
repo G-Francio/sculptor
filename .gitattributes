@@ -1,0 +1,5 @@
+# Data files and the lockfile: collapsed by default in GitHub diffs
+src/sculptor/data/** linguist-generated=true
+sculptor/data/** linguist-generated=true
+tests/data/** linguist-generated=true
+uv.lock linguist-generated=true
