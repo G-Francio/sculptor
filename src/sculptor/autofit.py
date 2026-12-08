@@ -262,10 +262,11 @@ def _at_guarded_bound(guarded, result, parameters):
     return hits
 
 
-def _candidate_at_bound(candidate, result):
+def _candidate_at_bound(candidate, trial, result):
     """The candidate's `reject_at_bound` parameters at their guarded prior
-    bound in `result`."""
-    return _at_guarded_bound(candidate.reject_at_bound, result, candidate.parameters)
+    bound in `result`, the fit of `trial` (the model with the candidate:
+    a guarded parameter may belong to the model, e.g. a shared width)."""
+    return _at_guarded_bound(candidate.reject_at_bound, result, trial.parameters)
 
 
 def matched_filter(x, resid, weight, fwhm_km_s):
@@ -1814,7 +1815,7 @@ class AutoFit:
                 key = (2, np.inf)
             else:
                 key = (
-                    int(bool(_candidate_at_bound(candidate, trial_result))),
+                    int(bool(_candidate_at_bound(candidate, trial, trial_result))),
                     trial_score,
                 )
             if best_key is None or key < best_key:
@@ -1826,10 +1827,11 @@ class AutoFit:
                 best, best_key = (trial, trial_result, trial_score), key
         return best
 
-    def _rejected_at_bound(self, candidate, result):
-        """Whether the candidate's fit is rejected for parameters at a prior
-        bound (its `reject_at_bound` ones)."""
-        own = _candidate_at_bound(candidate, result)
+    def _rejected_at_bound(self, candidate, trial, result):
+        """Whether the candidate's fit (`result`, of the model with the
+        candidate `trial`) is rejected for parameters at a prior bound (its
+        `reject_at_bound` ones)."""
+        own = _candidate_at_bound(candidate, trial, result)
         if own:
             logger.debug(
                 f"AutoFit: {candidate.description}: rejected, "
@@ -2155,7 +2157,9 @@ class AutoFit:
                     f"AutoFit: {cand.description}: "
                     f"{self.criterion_name} {trial_score - score:+.2f}"
                 )
-                if trial_result is None or self._rejected_at_bound(cand, trial_result):
+                if trial_result is None or self._rejected_at_bound(
+                    cand, trial, trial_result
+                ):
                     continue
                 if score - trial_score < rule_threshold:
                     continue
@@ -2617,8 +2621,8 @@ def calibrate_threshold(
         """
         best = None
         for cand in rule.propose(sim, sim_result):
-            _, result, score = search._fit_candidate(sim, cand)
-            if result is None or search._rejected_at_bound(cand, result):
+            trial, result, score = search._fit_candidate(sim, cand)
+            if result is None or search._rejected_at_bound(cand, trial, result):
                 score = sim_score
             best = score if best is None else min(best, score)
         return best

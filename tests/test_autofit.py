@@ -484,8 +484,8 @@ def test_calibration_rule_floor_and_bound_rejection(monkeypatch):
     monkeypatch.setattr(
         autofit.AutoFit,
         "_rejected_at_bound",
-        lambda self, cand, result: (
-            "narrow" in cand.description or original(self, cand, result)
+        lambda self, cand, trial, result: (
+            "narrow" in cand.description or original(self, cand, trial, result)
         ),
     )
     cal = calibrate()
@@ -785,14 +785,14 @@ def test_fit_candidate_prefers_a_start_inside_the_bounds(monkeypatch):
         return SimpleNamespace(at_bound=at_bound), score
 
     monkeypatch.setattr(search, "_fit", fake_fit)
-    _, result, score = search._fit_candidate(base, cand)
+    trial, result, score = search._fit_candidate(base, cand)
     assert score == 3.0
-    assert not search._rejected_at_bound(cand, result)
+    assert not search._rejected_at_bound(cand, trial, result)
 
     # Every start at the bound: the best of them, rejected by the caller
     fits = iter([])
-    _, result, score = search._fit_candidate(base, cand)
-    assert score == 0.0 and search._rejected_at_bound(cand, result)
+    trial, result, score = search._fit_candidate(base, cand)
+    assert score == 0.0 and search._rejected_at_bound(cand, trial, result)
 
 
 def test_component_rule_starts_rescale_the_amplitude():

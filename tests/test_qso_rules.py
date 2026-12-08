@@ -849,6 +849,9 @@ def test_ciii_second_component_rule():
         fake.values = list(result.result.values)
         fake.values[fake.param_names.index(key)] = value
         assert autofit._at_guarded_bound(guard, fake, params) == hits
+        # Also when the candidate is tested: the complex's width belongs to
+        # the model, not to the candidate
+        assert autofit._candidate_at_bound(cand, result.model, fake) == hits
     # Calibrated without their components: the complex also takes the
     # second Gaussian on its redshift
     assert rules[0].null_removals(result.model) == ["CIIIc", "CIIIc_b"]
